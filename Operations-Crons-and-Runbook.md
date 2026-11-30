@@ -1,6 +1,6 @@
-# Операции, 7 Cron-контуров и Runbook
+# Операции, 21 задача `worker`, Кроны и Agent Skills
 
-Практическое руководство по запуску, автоматизации, проверке и безопасному обслуживанию **`hyperliquid-quant-defi`**.
+Практическое руководство по запуску, контейнерному планировщику (`21` UTC-задача), локальным кронам, диагностике и проектным скиллам для ИИ-агентов (`.agents/skills/`).
 
 ---
 
@@ -9,7 +9,7 @@
 - Все боевые ордера жёстко привязаны к **`https://api.hyperliquid-testnet.xyz`** (мок-USDC, нулевой риск реальных средств).
 - Секреты хранятся строго в локальном gitignored `.env` (см. шаблон `.env.example`):
   - `HL_TESTNET_PRIVATE_KEY` / `HL_TESTNET_ACCOUNT_ADDRESS` — API-кошелёк Testnet без права вывода;
-  - `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `TELEGRAM_THREAD_ID` — уведомления Telegram Bot API 10.1+ (`sendRichMessage` с нативными HTML-таблицами).
+  - `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` / `TELEGRAM_THREAD_ID` — уведомления Telegram Bot API 10.1+ (`sendRichMessage`): автоматически переводятся на простой русский язык через `telegram_ai_explainer.py` (живой ИИ-разбор при наличии `GEMINI_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` / `ANTHROPIC_API_KEY`, либо встроенный русскоязычный анализатор; режим таблиц — `HL_TELEGRAM_TABLE_MODE=auto|never|always`).
 - Все cron-обёртки используют атомарный ядровый `flock` через `python -m hl_quant.ops_lock` (`<repo>/.neira/state/locks/*.flock` — стабильный путь, общий для cron и интерактивного shell, в отличие от `${TMPDIR}` на macOS; автоматически освобождается ядром при `SIGKILL`/падении) — параллельные дубли и залипшие lock-файлы невозможны.
 - Инсталляторы `scripts/ops/install_*cron*.sh` отказываются (exit 3) переустанавливать локальные cron-блоки, если в текущем crontab есть строки `# Disabled ... (cutover to Dokploy worker)` от `cutover_local_crons_to_dokploy.py`; принудительно — `HL_FORCE_LOCAL_CRONS=1`.
 
@@ -60,12 +60,32 @@ make bench-mm
 .venv/bin/python scripts/analytics/run_hl_frontier_persistence_tick.py
 .venv/bin/python scripts/analytics/run_hl_hip3_paper_tick.py
 
-# Безопасный перенос локальных macOS-кронов на 16-джобовый Dokploy worker (с бэкапом)
+# Безопасный перенос локальных macOS-кронов на 21-джобовый Dokploy worker (с бэкапом)
 python3 scripts/ops/cutover_local_crons_to_dokploy.py --public-url https://hl-quant.example.com --apply
 
-# Пересборка автономного 6-вкладочного HTML-дашборда
+# Пересборка автономного HTML-дашборда и 30-панельного Grafana JSON
 make dashboard
+.venv/bin/python scripts/ops/build_grafana_dashboard.py
+
+# Исторический A/B бэктест Spot+Perp (Baseline vs 7d-фильтр + HLP Auto-Sweep) за 60 дней
+.venv/bin/python scripts/analytics/run_hl_spot_perp_backtest.py --coins BTC,ETH,SOL,HYPE,PAXG,ZEC --days 60
+
+# Ручная отправка утреннего Telegram-дайджеста окупаемости (в проде уходит автоматически >= 08:00 UTC)
+.venv/bin/python scripts/analytics/run_hl_payback_digest.py
+
+# Ротируемый .tar.gz бэкап накопленных леджеров data/ (хранит последние 14 архивов)
+.venv/bin/python scripts/ops/backup_hl_data.py --keep 14
 
 # Синхронизация docs/wiki/*.md -> GitHub Wiki
 zsh scripts/ops/publish_wiki.sh
 ```
+
+---
+
+## 4. Проектные скиллы для ИИ-агентов (`.agents/skills/`)
+
+Репозиторий включает **4 модульных runbook-скилла** (автоматически обнаруживаются Antigravity, Claude Code, Codex и Gemini CLI по принципу progressive disclosure):
+1. **`hl-mm-and-microstructure`** (`.agents/skills/hl-mm-and-microstructure/SKILL.md`) — запись `bbo + l2Book`, калибровка $(\kappa, \kappa_{\text{non-adv}})$ и `replenishment_half_life_sec`, обучение `< 20 µs` `T-KAN` (`hl_lob_tkan.py`), запуск MM / `ALO` экзекутора с `STP`, `surveillance_meta` и `ex-BTC` атрибуцией.
+2. **`hl-carry-hip3-and-boros`** (`.agents/skills/hl-carry-hip3-and-boros/SKILL.md`) — дельта-нейтральные рукава (`Spot+Perp`, `5-DEX`, `CEX×DEX` с `maker_subslot_lvr_bps`, `Stat-Arb`), `HIP-3` split-margin и сессии `23x5`/`KRX`, `Pendle Boros` TTM-пороги, логит-котирование `[0, 1]` и `Autopilot` (`CTA -3.0σ` guard, HLP sweep, `Payback`).
+3. **`hl-live-desk-and-observability`** (`.agents/skills/hl-live-desk-and-observability/SKILL.md`) — разработка и проверка 25 маршрутов FastAPI (`ARTIFACT_SLA_MINUTES`), метрик OpenMetrics, 30-панельной Grafana и 4 рабочих пространств React SPA (`Simple/PRO`, `Real/Demo`, `SIWE`, `Sandbox`).
+4. **`hl-pr-release-and-dokploy`** (`.agents/skills/hl-pr-release-and-dokploy/SKILL.md`) — работа в изолированном `git worktree` при грязном дереве, прохождение обязательных проверок `Protect main (PR + CI)`, публикация Wiki и выкатка/откат неизменяемых образов `:sha-*` в Dokploy.
